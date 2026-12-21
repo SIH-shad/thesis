@@ -1,0 +1,7 @@
+stage,ledger,step_before_pause,step_after_pause,step_after_resume,resume_status,lost_steps
+early,full,0,0,0,active,0
+early,forget-progress,0,0,0,active,0
+middle,full,2,2,2,active,0
+middle,forget-progress,2,0,0,active,2
+late,full,3,3,3,active,0
+late,forget-progress,3,0,0,active,3

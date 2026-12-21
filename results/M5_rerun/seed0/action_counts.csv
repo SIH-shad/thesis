@@ -1,0 +1,8 @@
+,Continue-first,Reactive-threshold,Learned-greedy (H=1),GCASSM-MPC (full),No profile personalization,No social-state memory,Forget progress at interruption,No action-conditioned dynamics,No goal-context conditioning,No uncertainty-aware planning,No social-support reward
+continue_task,2328,1552,1696,1820,1739,2302,1823,2218,1852,1930,1916
+rephrase,0,109,33,315,343,186,314,0,375,362,219
+check_in,0,457,0,0,0,0,0,0,0,0,0
+recap_current_step,0,44,123,18,17,0,18,0,11,13,31
+provide_support,0,123,648,106,112,0,106,112,57,78,70
+pause_task,0,0,0,0,0,0,0,0,0,0,0
+resume_task,0,133,0,42,43,0,42,1,23,20,32

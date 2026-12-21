@@ -1,0 +1,50 @@
+{
+  "milestone": 6,
+  "training_users": 1800,
+  "training_seed": 20261116,
+  "data_seed": 314159,
+  "evaluation_seeds": [
+    64001,
+    64002,
+    64003,
+    64004,
+    64005
+  ],
+  "repeats_per_stressed_cell": 4,
+  "repeats_per_calm_cell": 2,
+  "scenarios": 630,
+  "policy_episodes": 3150,
+  "policies": [
+    "Continue-first",
+    "Reactive-threshold",
+    "GCASSM-MPC nominal",
+    "GCASSM-MPC cue-aware",
+    "GCASSM-MPC forget-progress"
+  ],
+  "max_turns": 14,
+  "cue_config": {
+    "clear": {
+      "std": 0.045,
+      "readiness_dropout": 0.0,
+      "readiness_flip": 0.0
+    },
+    "ambiguous": {
+      "std": 0.1,
+      "readiness_dropout": 0.12,
+      "readiness_flip": 0.06
+    },
+    "degraded": {
+      "std": 0.16,
+      "readiness_dropout": 0.25,
+      "readiness_flip": 0.14
+    }
+  },
+  "shock_delta": [
+    -0.25,
+    0.46000000834465027,
+    0.4399999976158142,
+    -0.23999999463558197,
+    -0.4000000059604645
+  ],
+  "warning": "Synthetic benchmark only; not human-subject evidence."
+}

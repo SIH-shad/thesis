@@ -1,0 +1,40 @@
+{
+  "milestone": 5,
+  "evaluation_episodes": 300,
+  "evaluation_seed_start": 350000,
+  "evaluation_seed_end": 350299,
+  "max_turns": 14,
+  "training_users": 2400,
+  "train_validation_test_user_counts": [
+    1680,
+    360,
+    360
+  ],
+  "reward_weights_common_evaluation": {
+    "task": 1.45,
+    "social": 4.2,
+    "harm": 9.0,
+    "turn_cost": 0.025,
+    "discount": 0.92
+  },
+  "ablations": [
+    "Continue-first",
+    "Reactive-threshold",
+    "Learned-greedy (H=1)",
+    "GCASSM-MPC (full)",
+    "No profile personalization",
+    "No social-state memory",
+    "Forget progress at interruption",
+    "No action-conditioned dynamics",
+    "No goal-context conditioning",
+    "No uncertainty-aware planning",
+    "No social-support reward"
+  ],
+  "scope": "Synthetic simulator only; no human-subject validation.",
+  "limitations": [
+    "Single main-model training seed in this notebook.",
+    "Synthetic transition and response mechanisms are hand-designed.",
+    "Paired seeds match initial profiles/states, not all downstream stochastic shocks.",
+    "Progress-forgetting is a deliberately destructive cursor-reset control."
+  ]
+}

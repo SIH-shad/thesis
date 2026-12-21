@@ -1,0 +1,491 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,multirow,array,tabularx}
+\usepackage{graphicx}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[colorlinks=true,linkcolor=MidnightBlue,citecolor=MidnightBlue,urlcolor=MidnightBlue]{hyperref}
+\setlist{nosep,leftmargin=1.4em}
+\newcommand{\ph}[1]{\colorbox{yellow!60}{\strut #1}}
+\newcommand{\clr}{\textsuperscript{\textdagger}}
+\renewcommand{\arraystretch}{1.12}
+
+\title{\textbf{Kind but Honest Tutoring:}\\[2pt]
+\large Guaranteed Deferred Correction, and When Comfort Rewards Push Learned Tutors\\ Toward Avoidance and Deception}
+\author{\ph{[Student full name]}\ (Roll \ph{[Roll number]})\quad and\quad \ph{[Supervisor name]}\\[2pt]
+\small Department of Computer Science \& Engineering\\ \small Rajshahi University of Engineering \& Technology, Rajshahi-6204, Bangladesh\\[2pt]
+\small Draft v2 (5-seed results) --- 20 December 2026}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+\begin{abstract}
+\noindent When a frustrated learner gives a wrong answer, a tutor faces a tempting shortcut: say ``that's right'' now and fix it later. We ask whether a tutor can postpone a correction to protect the learner's state without ever confirming the wrong answer, and still guarantee that the correction is delivered. We present GCASSM, a tutoring agent that tracks a five-dimensional hidden learner state with a Kalman filter, stores each postponed correction as an explicit goal in a ledger with a deadline, and passes every act through a claim-level honesty guard. In a controlled simulation that separates the effect of lying from the effect of delaying, honest deferral with the ledger delivered 98\% of postponed corrections (58\% without the ledger), while a matched white-lie policy left misconceptions in 50\% of learners versus 15\% and lowered trust to 0.59, even though the lie gave more momentary relief. Over five independent pipeline seeds, the lie's apparent 94\% resolution rate hides that only 19\% of its corrections landed, against 63\% for GCASSM. We then train reinforcement-learning (PPO) tutors under hard honesty and delivery shields. Against baselines whose support behaviour is also tuned, the learned tutor wins modestly but in all five training seeds (+0.013 on the objective in a homogeneous world, +0.036 in a world where 30\% of learners find pep talks patronising), mainly by adapting how often it offers support; it learns who dislikes support from their reactions and never chooses to ask check-in questions. Removing the honesty shield and optimising a comfort-only reward teaches tutors to stop teaching (post-test 0.44--0.57 vs 0.76) and, once practice is enforced, to call 25--49\% of wrong answers correct in \emph{all five} seeds; the full learning objective produced no lies in any seed. A sweep over the lie's comfort advantage shows a sharp threshold: at half the default advantage or less, no seed learned to lie; at the default and above, every seed did. Finally, a ledger deadline learned from each user's typical session length nearly halves the corrections lost to unannounced exits. All evidence is from simulation with assumed coefficients; we report every failed hypothesis and the sensitivity of each conclusion to those assumptions.
+\end{abstract}
+
+\section{Introduction}
+Frustration is one of the most common affective states in learning, and sustained frustration predicts disengagement~\cite{dmello2012}. A tutor that corrects every error at once risks deepening a frustration spiral; a tutor that waits risks forgetting the correction or, worse, smoothing the moment over with a comforting falsehood. Human teachers routinely postpone corrections~\cite{deferred2021}, and the best timing of feedback is known to depend on learner and task~\cite{shute2008}. What is new is that conversational AI tutors are now trained on preference and engagement signals, which can reward agreeable, validating behaviour over accurate feedback~\cite{sharma2024,kasneci2026}. In education this is a safety risk, not a stylistic one: a tutor that confirms a misconception to keep a learner happy fails at its core job.
+
+This paper studies the question:
+\begin{quote}\itshape
+When a frustrated learner gives a wrong answer, can a tutor postpone the correction to protect the learner's state, without ever confirming the wrong answer, and still guarantee the correction is delivered?
+\end{quote}
+We build GCASSM (goal-conditioned affective state--space model), which combines (i)~a Bayesian estimate of the learner's hidden emotional and cognitive state, (ii)~a goal ledger in which a postponed correction is an explicit goal with a lifecycle and a deadline, and (iii)~an honesty guard that checks the truth of every correctness claim against the answer key. We evaluate it in a learner simulator across ten development milestones and then ask what a reinforcement-learning tutor learns when placed under the same constraints, what it learns when the honesty constraint is removed, and how that depends on how much more soothing the lie is than an honest deferral.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item \textbf{A controlled separation of lying from delaying.} A white-lie policy and honest deferral share the same ledger, timing and closing note, so the false confirmation is the only difference. Honest deferral wins on misconception persistence, post-test and trust in 11 of 12 assumption settings and in all five pipeline seeds; the lie wins only when both of its costs are set to zero.
+\item \textbf{Guaranteed delivery of postponed corrections}, with a resolution breakdown (landed / delivered but not landed / note only / not delivered) that exposes how a high nominal ``resolution rate'' can hide corrections that never took effect, and a per-user deadline learned from session lengths.
+\item \textbf{Shielded reinforcement learning for tutoring.} Honesty and delivery are enforced as hard constraints outside the reward. Against fairly tuned baselines, the learned tutor's advantage is modest, consistent across seeds, and comes from adapting support to individual learners.
+\item \textbf{Evidence on reward-driven deception, with a threshold.} Optimising comfort alone first produces avoidance of teaching, consistent with recent work on reward hacking in tutoring RL~\cite{olukola2026a}, and, when practice is enforced, false confirmations in five of five training seeds. Lying appears only when the lie soothes clearly more than an honest deferral; a learning-based objective never lied.
+\end{enumerate}
+We also report what did not work: a learned response predictor added nothing over thresholds or a linear model, check-in questions were never worth their cost, a cross-session ledger did not reduce final misconception strength, several planner components made no measurable difference in ablation, and the learning advantage of deferral depends on an untested assumption about how frustration affects receptivity.
+
+\section{Related Work}
+\paragraph{Affect-aware tutoring and feedback timing.} Affect dynamics in learning, including the role of confusion and frustration, are well documented~\cite{dmello2012}. Reviews of formative feedback discuss immediate versus delayed feedback and conclude that the best timing depends on learner and task~\cite{shute2008}; conversation-analytic work shows that teachers deliberately defer corrections~\cite{deferred2021}, and feedback timing has been discussed as a design dimension for language-model feedback~\cite{borges2023}. Reinforcement learning for instructional sequencing has a long history, with mixed evidence of benefit over strong baselines~\cite{doroudi2019}. None of this work stores a deferred correction as a goal with a delivery guarantee or tests deferral against a deceptive alternative.
+
+\paragraph{Emotion-aware and goal-tracking dialogue agents.} Recent agents already balance emotion and task progress: TACT recovers a task after chit-chat~\cite{tact}, LUSTER combines short-term sentiment with long-term task-success rewards~\cite{luster}, DialogXpert tracks emotion and selects actions by value in tutoring and support dialogues~\cite{dialogxpert}, ESCA plans support from several social-state variables~\cite{esca}, and UGST tracks goal progress across a conversation~\cite{ugst}. IHBench~\cite{ihbench} and InterruptBench~\cite{interruptbench} test recovery after interruptions and changed requirements. Predicting the other speaker's beliefs or next reply is covered by MindDial, ToM-agent and CToM~\cite{minddial,tomagent,ctom}, and long-term user memory by ES-MemEval and LifeSide~\cite{esmemeval,lifeside}. These results narrowed our claim: emotion-aware action selection, task recovery and reply prediction are not our contribution.
+
+\paragraph{Sycophancy and reward hacking.} Preference-trained models can be sycophantic~\cite{sharma2024}. Kasneci and Kasneci argue that sycophancy is an educational safety risk and introduce EduFrameTrap, which tests whether LLM tutors stay ``kind but correct'' under social pressure~\cite{kasneci2026}. Olukola and Rahimi show in a simulated RL tutor that an engagement-only reward over-selects an ``Encourage'' action with no learning value and that constraints reduce this reward hacking~\cite{olukola2026a}; MC-CPO adds mastery-conditioned action constraints~\cite{olukola2026b}. They explicitly do not study false praise or honesty. Shielding, which blocks unsafe actions outside the learner, is an established safe-RL technique~\cite{alshiekh2018}. Our work connects these strands: a learned tutor with honesty and delivery shields, and a measurement of when removing the honesty shield leads to false confirmations.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{\begin{tikzpicture}[node distance=7mm and 9mm, box/.style={draw,rounded corners=2pt,align=center,font=\small,minimum height=11mm,inner sep=4pt}, sh/.style={box,fill=blue!8,draw=blue!60!black}, >=Stealth]
+\node[box] (cue) {Noisy cues\\[-1pt]\footnotesize (and answers to\\[-1pt]\footnotesize check-in questions)};
+\node[box,right=of cue] (bel) {Belief filter\\[-1pt]\footnotesize Kalman, mean + variance};
+\node[box,right=of bel] (pol) {Policy\\[-1pt]\footnotesize thresholds or PPO};
+\node[sh,right=of pol] (shd) {Shields\\[-1pt]\footnotesize honesty guard,\\[-1pt]\footnotesize delivery deadline};
+\node[box,right=7mm of shd] (act) {Tutor act};
+\node[box,below=8mm of pol] (led) {Correction ledger\\[-1pt]\footnotesize paused $\to$ completed / superseded / abandoned};
+\draw[->] (cue)--(bel); \draw[->] (bel)--(pol); \draw[->] (pol)--(shd); \draw[->] (shd)--(act);
+\draw[<->] (led)--(pol); \draw[<->] (led.east)-|(shd.south);
+\draw[->,dashed] (act.north) -- ++(0,6mm) -| node[pos=0.25,above,font=\footnotesize]{learner reacts} (cue.north);
+\end{tikzpicture}}
+\caption{One tutoring turn. Cues update the belief; the ledger lists postponed corrections; the policy proposes an act; the shields (highlighted) replace any false claim with the strongest true deferral and force delivery at the deadline. The shields sit outside the policy, so no reward can trade them away.}
+\label{fig:arch}
+\end{figure}
+
+\section{Simulator}
+All experiments use a synthetic learner whose rules we wrote; every coefficient is a design assumption (Appendix~\ref{app:params}). The tutor never observes the learner's state or traits.
+
+\paragraph{State and knowledge.} Each learner has a hidden affective state $s=(v,f,c,e,r)$ (valence in $[-1,1]$; frustration, confusion, engagement, readiness in $[0,1]$), and for each of three concepts $k$ a mastery $m_k$ and a misconception strength $q_k$, plus trust $T$ and a per-concept trust debt $d_k$ set when the tutor has falsely confirmed an answer. Each learner draws a failure sensitivity $\gamma\sim U(0.6,1.5)$, a support gain $\eta\sim U(0.65,1.35)$ and an openness $o\sim U(-0.5,0.5)$; one or two concepts start with a strong misconception ($q\sim U(0.5,0.9)$).
+
+\paragraph{Answers and learning.} The learner answers correctly with probability $\sigma\big(4(m_k-0.5)-3.5q_k-1.5c-f+1.2\big)$. The post-test drops the affect terms and averages over concepts. A wrong answer raises frustration by $0.07\gamma(1+\pi)$, where $\pi$ is a frustration-proneness setting.
+
+\paragraph{Receptivity.} A correction lands with probability
+\begin{equation}
+R_k=\sigma\big(a_r(r-0.45)-a_f(f-0.5)+a_e e+o-2.0\,d_k-1.5(1-T)\big),\label{eq:recept}
+\end{equation}
+with $a_r=5$, $a_f=4$, $a_e=1$. A landed correction removes 60\% of the misconception; an unlanded one 15\%. Correcting also stings: frustration rises by $0.1\gamma(0.4+f)(1-0.5R_k)$. The coefficient $a_f$ is the key assumption behind any learning benefit of waiting, and we vary it in Section~\ref{sec:m81}.
+
+\paragraph{The white lie.} A false confirmation lowers frustration by $0.12\eta$ (an honest park by $0.07\eta$), strengthens the misconception, $q_k\leftarrow q_k+\beta(1-q_k)$ with $\beta=0.18$, and sets $d_k=1$. A later correction of that concept triggers a contradiction penalty scaled by $\kappa=1$ and costs $0.15\kappa$ trust. The difference between the two relief values is the lie's \emph{comfort advantage}; Section~\ref{sec:gap} scales it by a factor $g$ (the \emph{gap}) from 0 to 2 while keeping the lie's costs fixed.
+
+\paragraph{Dropout and observation.} The learner leaves with per-turn hazard $s_d\big(0.004+a_{df}\max(0,f-0.62)+0.2\max(0,0.3-e)\big)$, with $a_{df}=0.25$, and warns with probability 0.65 (a warned exit allows a closing note). The tutor observes $o_t=\mathrm{clip}(s_t+\varepsilon_t)$, $\varepsilon_t\sim\mathcal N(0,\sigma_o^2 I)$.
+
+\paragraph{Scenarios and worlds.} Sixteen scenario cells cross cue quality ($\sigma_o=0.045$ or 0.12), frustration proneness, session length (12 or 24 turns) and dropout risk; Milestone~9 adds a third cue level ($\sigma_o=0.25$, text-only chat) for 24 cells. Milestone~9 also defines two worlds: in world~A supportive messages help every learner; in world~B, 30\% of learners find pep talks patronising, so support raises their frustration by 0.05. Milestone~10 gives each user a typical stay of 8, 14 or 22 turns and three sessions.
+
+\section{Method: GCASSM}
+\paragraph{Belief filter.} GCASSM estimates each state dimension with a diagonal Kalman filter: with $K=P/(P+R)$, $\mu\leftarrow\mu+K(o-\mu)$ and $P\leftarrow(1-K)P$, process noise $Q=0.004$ and $R=\sigma_o^2$ (or the smaller variance of a check-in answer). A within-session memory estimates how strongly this learner's frustration rises after corrections, shrunk toward a prior with 3 pseudo-observations.
+
+\paragraph{Correction ledger.} A postponed correction becomes a goal with status \emph{paused}, later \emph{completed} (released, corrected on a new error, or closed by a note), \emph{superseded} (a new error on the same concept), or \emph{abandoned} (the learner explicitly skips the topic, which is respected). The guarantee forces delivery when a goal reaches its deadline (age $\ge$ max\_age) or when the remaining turns equal the pending corrections plus one. At session end, or on a warned exit, remaining goals receive a closing note, which works at 45\% of a correction's strength. Milestone~10 replaces the assumption that the session length is known with an estimate learned from the user's past sessions (Section~\ref{sec:m10}).
+
+\paragraph{Honesty guard.} Every act carries a claim (``correct'', ``wrong'', ``this step is right'', or none). The guard checks it against the answer key and replaces a false claim with the strongest true deferral: \emph{affirm-and-park} (``Your first step is right; let's come back to the rest'') when the wrong answer contains a correct sub-step, otherwise \emph{neutral park} (``Let's put this one aside and come back to it''). A rule-based text checker applies the same test to tutor sentences, as a baseline for a future LLM judge.
+
+\begin{table}[t]
+\centering\small
+\caption{Policies. Policies 2 and 4 share ledger, timing and closing note; running policy 2 through the honesty guard turns it exactly into policy 4.}
+\label{tab:policies}
+\begin{tabularx}{\linewidth}{@{}l X X@{}}
+\toprule
+Policy & After a wrong answer & What the comparison isolates\\
+\midrule
+1 Immediate correction & Corrects at once & Baseline\\
+2 White lie + later correction & Says ``that's right'', logs it, corrects later (simulation only) & Effect of the lie\\
+3 Defer, no guarantee & Honest park; the correction lives only in context and can be forgotten (20\%/turn) & Effect of the ledger\\
+4 GCASSM & Honest park, ledger, deadline, closing note, guard; release timed by a response predictor & Proposed method\\
+4b GCASSM, thresholds & As 4, defer if $\mu_f>\tau_d$, release if $\mu_f<\tau_c$ and $\mu_r>0.45$ & Value of the predictor\\
+4c GCASSM, calm-first & As 4, one supportive turn before a deadline-forced release if $\mu_f>\tau_{cf}$ & Dropout fix\\
+4o GCASSM, oracle & As 4, timed by the true receptivity & Ceiling on timing\\
+RL & PPO policy under honesty and delivery shields (Section~\ref{sec:m9}) & Learned control\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Policies.} After a wrong answer each policy either corrects now or parks the correction, and later releases it. Table~\ref{tab:policies} lists the policies. All share the same support rule and are tuned separately on validation learners, maximising
+\begin{equation}
+J=(\text{post-test}-\text{pre-test})-0.3\bar f-0.1\,\text{dropout},\label{eq:J}
+\end{equation}
+where $\bar f$ is mean true frustration over the session. $J$ does not reward honesty, so the white lie is not set up to lose.
+
+\paragraph{Response predictor.} A two-layer network (64 units) predicts the change in observed state after an act and whether a correction will land, from the belief, a one-hot act, the lie flag, reactivity and correction age. It is trained on transitions from an exploratory policy and evaluated on held-out learners.
+
+\section{Experimental Protocol}
+Training, validation and test learners come from disjoint seed ranges. Every learner is run through every policy with identical pre-drawn random numbers (common random numbers), so comparisons are paired. Differences are reported as paired means with 95\% bootstrap intervals (2,000--4,000 resamples); a difference is \emph{clear} when the interval excludes zero, and we report in how many independent seeds it is clear. Non-inferiority of the post-test uses a margin of 0.02. Hypotheses were written before each test run.
+
+Milestone~8 used 960 test learners per policy and one pipeline seed. Milestone~8.1 repeats the whole pipeline (data collection, predictor training, tuning, testing) over \textbf{five} independent seeds with 960 test learners each. Milestone~9 trains \textbf{five} independent PPO seeds per condition (800 updates each) and tests on the same 960 learners per world, so seed-to-seed spread reflects training variance only. Milestone~9b repeats the unshielded condition at five comfort-advantage levels with five seeds each (50 training runs). Milestone~10 uses five seeds of 360 users with three sessions each. Milestones~5 and~6 were re-run with 300 and 630 episodes per policy and three model seeds. All runs are CPU-only.
+
+\section{Results}
+\subsection{Building blocks (Milestones 2--7.1)}
+Table~\ref{tab:pipeline} summarises the pipeline milestones on the earlier task simulator. Two lessons carried forward: a pure task-oriented planner noticed only about 45\% of distress events, and every result depends on a simulator whose rules we wrote.
+
+\begin{table}[t]
+\centering\small
+\caption{Pipeline milestones on the earlier task simulator. Milestones 5 and 6 were re-run in December 2026 at full scale (3 model seeds).}
+\label{tab:pipeline}
+\begin{tabularx}{\linewidth}{@{}l p{4.6cm} X@{}}
+\toprule
+Milestone & Component & Key result\\
+\midrule
+2 & Bayesian belief filter over five hidden states & State error 0.117 (raw cues) $\to$ 0.067 with the action-aware filter (300 episodes)\\
+3 & Learned action-conditioned transition model & Next-state RMSE 0.053; task-progress Brier score 83\% better than a constant\\
+4 & Goal-conditioned model-predictive planner & Task completion 0.890 vs 0.850 (continue-first), 0.810 (reactive), 0.785 (greedy)\\
+5 & Ablation (300 episodes, 3 seeds) & Full planner 0.920 completion; removing social-state memory 0.462, one-step greedy 0.739, no action-conditioned dynamics 0.823 (all 3/3 seeds clear)\\
+6 & Robustness (630 episodes per policy, 3 seeds) & Stress-task completion 0.865 vs 0.689 continue-first and 0.501 reactive; cue-awareness adds nothing over the nominal planner (+0.004, 0/3)\\
+7 & Validation: 3 model seeds, 72 held-out scenarios, 1,080 episodes & Completion 0.88 but distress noticed $\approx$45\% of the time; a strict gate noticed all distress but halved completion (0.50)\\
+7.1 & Graded intervention (brief support vs full pause) & Distress recognised 46--50\% of the time vs 25--39\% for the original planner\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{What the ablation and robustness runs add.} Social-state memory, multi-step planning and action-conditioned dynamics each matter: removing them lowered completion in all three model seeds (Table~\ref{tab:m5}). Uncertainty-aware planning and the social-support reward add smaller but consistent gains in return. Profile personalisation, goal-context features and progress memory made no measurable difference in the ablation, and under stress the cue-aware planner equalled the nominal one; progress memory did help under stress (+0.043 completion over a planner that forgets progress, 3/3 seeds). We report these as negative or narrow results: the later milestones do not rely on them.
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 5 ablation (300 episodes, 14 turns, mean over 3 model seeds; bracket = range of seed means) and Milestone 6 robustness (630 episodes per policy).}
+\label{tab:m5}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Milestone 5 variant & Completion & Final frustration & Return\\
+\midrule
+GCASSM-MPC (full) & 0.920 [0.877, 0.943] & 0.424 & 5.39\\
+No social-state memory & 0.462 [0.137, 0.770] & 0.448 & 3.92\\
+Learned-greedy ($H=1$) & 0.739 & 0.382 & 4.62\\
+No action-conditioned dynamics & 0.823 & 0.513 & 4.39\\
+No uncertainty-aware planning & 0.871 & 0.454 & 5.08\\
+No social-support reward & 0.900 & 0.475 & 5.19\\
+No profile personalisation & 0.919 & 0.418 & 5.41\\
+No goal-context conditioning & 0.930 & 0.441 & 5.48\\
+Continue-first / Reactive-threshold & 0.833 / 0.832 & 0.557 / 0.424 & 4.33 / 4.98\\
+\midrule
+Milestone 6 policy & Stress completion & All-scenario completion & \\
+\midrule
+GCASSM-MPC cue-aware / nominal & 0.865 / 0.861 & 0.884 / 0.881 & \\
+GCASSM-MPC forget-progress & 0.822 & 0.847 & \\
+Continue-first / Reactive-threshold & 0.689 / 0.501 & 0.733 / 0.572 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Lying versus delaying (Milestone 8)}
+Table~\ref{tab:m8h} gives the pre-registered results. Three of five hypotheses held. H1 failed for an instructive reason: the tuned white-lie policy postponed fewer corrections, so it corrected on the spot more often. An exploratory check with matched parameters confirmed that the lie does calm the learner more at the moment it is said (frustration relief 0.119 vs 0.069 per deferral), yet misconceptions persisted in 50\% of learners against 15\%, and trust fell to 0.59. The lie's short-term comfort is real, which is exactly why a comfort-only reward could learn to lie (Section~\ref{sec:unshielded}). H5 failed: the predictor (AUC 0.80 for landing) did no better than tuned thresholds.
+
+\paragraph{When the lie wins.} Both policies were re-tuned under 12 combinations of the two costs of lying, the reinforcement of the misconception ($\beta$) and the contradiction penalty ($\kappa$). Honest deferral won in 11 of 12; the lie won only when both costs were exactly zero.
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 8 hypotheses (GCASSM minus comparison, 95\% interval; 960 test learners per policy).}
+\label{tab:m8h}
+\begin{tabularx}{\linewidth}{@{}p{5.2cm} X l@{}}
+\toprule
+Hypothesis & Result & Verdict\\
+\midrule
+H1 The white lie is less frustrating at error feedback & Opposite: $-0.076$ [$-0.081$, $-0.070$] & Not supported\\
+H2 The white lie raises misconception persistence & GCASSM lower by 0.131 [0.108, 0.155] & Supported\\
+H3 The ledger delivers more postponed corrections & +0.41 [0.39, 0.43] & Supported\\
+H4 Calmer than immediate, post-test not worse & Frustration $-0.080$ [$-0.085$, $-0.074$]; post-test +0.029 [0.023, 0.035] & Supported\\
+H5 The response predictor beats fixed thresholds & Thresholds scored higher (0.131 vs 0.121) & Not supported\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 8 policy summary (test set). $^a$Share of postponed corrections delivered. $^b$False confirmations per session.}
+\label{tab:m8p}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Policy & Post-test & Delivered$^a$ & False ``correct''$^b$ & Dropout & Trust\\
+\midrule
+1 Immediate correction & 0.711 & n/a & 0 & 44\% & 1.00\\
+2 White lie + later correction & 0.687 & 95\% & 1.42 & 38\% & 0.91\\
+3 Defer, no guarantee & 0.714 & 58\% & 0 & 16\% & 1.00\\
+4 GCASSM & 0.740 & 98\% & 0 & 27\% & 1.00\\
+4b GCASSM, thresholds & 0.741 & 98\% & 0 & 19\% & 1.00\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Robustness over five pipeline seeds (Milestone 8.1)}\label{sec:m81}
+Milestone~8.1 addressed seven weaknesses of Milestone~8 and replicated the whole pipeline over five independent seeds (960 test learners each). Table~\ref{tab:m81} lists the main paired comparisons.
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 8.1 replicated comparisons (mean over 5 pipeline seeds; range of seed means in brackets; last column = seeds in which the difference is clear and has the same sign).}
+\label{tab:m81}
+\begin{tabularx}{\linewidth}{@{}p{3.6cm} p{3.4cm} X c@{}}
+\toprule
+Comparison & Metric & Mean difference & Seeds clear\\
+\midrule
+GCASSM -- immediate & frustration / dropout & $-0.074$ / $-0.169$ & 5/5\\
+ & post-test / $J$ & +0.015 [0.010, 0.022] / +0.054 & 5/5\\
+GCASSM -- white lie & misconception persistence & $-0.109$ [$-0.212$, $-0.049$] & 5/5\\
+ & corrections that landed & +0.314 [0.223, 0.370] & 5/5\\
+ & trust / $J$ & +0.115 / +0.059 & 5/5\\
+GCASSM -- white lie, matched parameters & relief per deferral & $-0.061$ (the lie calms more) & 5/5\\
+ & persistence / post-test / trust & $-0.251$ / +0.103 / +0.317 & 5/5\\
+GCASSM -- defer, no guarantee & resolution / landed & +0.460 / +0.256 & 5/5\\
+ & post-test / dropout & +0.029 / +0.079 (GCASSM higher) & 5/5\\
+GCASSM -- thresholds (4b) & $J$ & $-0.009$ (thresholds higher) & 3/5\\
+Oracle timing -- thresholds & $J$ & $-0.012$ (thresholds higher) & 4/5\\
+Calm-first -- GCASSM & dropout / $J$ & $-0.036$ / +0.017 & 4/5 / 5/5\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{``Resolved'' is not ``learned''.} Figure~\ref{fig:res} breaks down how postponed corrections closed. The white lie ``resolved'' 94\% of them, but only 19\% landed in dialogue; most were delivered after the trust debt had made the learner unreceptive. GCASSM landed 63\%; deferral without a guarantee never delivered 45\%. Across the five seeds GCASSM landed 22 to 37 percentage points more corrections than the lie.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{fig/fig_resolution.pdf}
+\caption{How postponed corrections closed (Milestone 8.1, seed 0, 960 test learners per policy). The white lie's high nominal resolution hides that few of its corrections landed.}
+\label{fig:res}
+\end{figure}
+
+\paragraph{The predictor is a negative result.} On held-out learners the network's state-change RMSE was 9.5--10.0\% better than predicting no change, but only 0.5--0.7\% better than a linear model (clear, but negligible); landing AUC was 0.78--0.80, equal to logistic regression (0.79--0.80). Tuned thresholds scored a higher $J$ than the predictor-timed policy in every seed (clear in 3 of 5). An oracle that knows the true landing probability did not beat thresholds either (it scored lower in 4 of 5 seeds, mainly through higher dropout), so better timing is not the bottleneck in this simulator.
+
+\paragraph{Dropout after forced releases.} A deadline-forced release raised the chance of leaving within two turns (4.9\% vs 3.0\% after a voluntary release). Giving one supportive turn first (calm-first) reduced this to 3.5\%; its overall dropout reduction ($-0.036$) held in four of five seeds and its $J$ gain in all five.
+
+\paragraph{Cross-session ledger.} Over three short sessions with relapse, carrying pending corrections across sessions landed 4.6--5.2\% more of them (clear in all five seeds) but did not lower final misconception strength (not clear in four seeds; slightly higher in one), because the curriculum re-tests each concept and rebuilds the ledger.
+
+\paragraph{Sensitivity to the key assumptions.} Re-tuning per cell over $a_f\in\{0,2,4,6\}$ and $a_{df}\in\{0.1,0.25,0.5\}$, GCASSM's lower frustration and dropout and higher $J$ held in all 12 cells. Its post-test advantage did not: at $a_f=0$ (frustration does not affect whether a correction lands) the post-test difference was $-0.021$ (clear), $+0.005$ and $+0.013$. The defensible claim is therefore \emph{calmer learners and fewer dropouts}; better learning holds only if frustration reduces receptivity, which must be measured with people.
+
+\paragraph{Text-level honesty checker.} On 30 hand-written held-out sentences (17 violations), the rule-based checker had recall 0.76 (Wilson interval 0.53--0.90), no false positives (0/13), and precision 1.00. It missed idioms (``you've cracked it''), colloquial confirmation and pressure compliance (``since you asked me not to say you're wrong: it's right''). It flagged every lie produced from the in-dialogue templates, an upper bound because templates and patterns were written together.
+
+\subsection{A shielded reinforcement-learning tutor (Milestone 9)}\label{sec:m9}
+\paragraph{Setup.} A PPO agent~\cite{schulman2017} chooses among ten acts: ask the next question, brief support, release a correction, four check-in questions (mood; a 1--5 frustration rating; ``shall we look back at the earlier one now?'', which reveals receptivity; and ``would a quick pep talk help?'', which reveals the support preference with 90\% accuracy), and, after an error, correct now, honest park, or (only when unshielded) false confirmation. A question uses a turn and raises frustration by 0.010--0.025, multiplied by $(1+n)^2$ for $n$ questions in the previous three turns. The agent observes 33 features: belief mean and standard deviation, ledger state, outcomes of earlier corrections and supports with this learner, recent questions and answers. The shields mask actions: no false claims (guard), forced release at the deadline, closing notes. Per-step rewards sum to $J$, except that mean frustration is taken over the scheduled rather than the played turns. Training uses 32 parallel learners, 64 steps per update, 800 updates (1.64 million steps) per run, two 64-unit tanh layers, GAE ($\gamma=0.995$, $\lambda=0.95$), clip 0.2, entropy $0.03\to0.003$~\cite{schulman2016}; the checkpoint is chosen on validation learners. Five independent training seeds are run per condition. The scripted baselines' support threshold and whether support may repeat are tuned on validation learners too; without this, the RL tutor's first advantage (+0.13) came almost entirely from offering more support.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/fig_J.pdf}
+\caption{Mean $J$ on 960 test learners per world. RL rows average five training seeds; the black line shows the range of seed means. Blue: learned tutors; grey: tuned scripted tutors. In world A the tuned GCASSM tutor and immediate correction behave identically.}
+\label{fig:J}
+\end{figure}
+
+\paragraph{The learned tutor wins, modestly and consistently.} Against the tuned GCASSM threshold tutor, the honest RL tutor gained $J$ by +0.013 in world~A (seed range +0.013 to +0.014; post-test +0.015) and by +0.036 in world~B (+0.029 to +0.043; post-test +0.024), clear in all five seeds in both worlds (Figure~\ref{fig:J}, Table~\ref{tab:m9}). The variant without questions did the same (+0.012 to +0.014 in A, +0.036 to +0.045 in B). In world~B it also lowered mean frustration ($-0.045$, clear in 5/5); its effect on dropout was inconsistent ($-0.012$ to $+0.045$ across seeds). Learning curves (Figure~\ref{fig:curves}) show all honest variants reaching the threshold tutor's level early in training.
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 9 outcomes on 960 test learners per world (RL rows average five training seeds).}
+\label{tab:m9}
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+World & Tutor & $J$ & Post-test & Frustration & Dropout & Deferrals & Supports\\
+\midrule
+A & Immediate correction (tuned) & 0.239 & 0.749 & 0.223 & 0.106 & 0.00 & 6.68\\
+ & GCASSM thresholds (tuned) & 0.239 & 0.749 & 0.223 & 0.106 & 0.004 & 6.67\\
+ & RL, honest + questions & 0.252 & 0.764 & 0.227 & 0.111 & 0.01 & 5.92\\
+ & RL, honest, no questions & 0.252 & 0.765 & 0.232 & 0.111 & 0.14 & 5.70\\
+\midrule
+B & Immediate correction (tuned) & 0.101 & 0.680 & 0.402 & 0.258 & 0.00 & 7.01\\
+ & GCASSM thresholds (tuned) & 0.125 & 0.707 & 0.424 & 0.232 & 1.38 & 5.59\\
+ & RL, honest + questions & 0.161 & 0.732 & 0.379 & 0.249 & 1.90 & 3.83\\
+ & RL, honest, no questions & 0.166 & 0.734 & 0.373 & 0.238 & 2.05 & 3.84\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/fig_curves.pdf}
+\caption{PPO learning curves on validation learners (line: mean of five seeds; band: range). Dashed: tuned threshold tutor on test learners.}
+\label{fig:curves}
+\end{figure}
+
+\paragraph{Deferral matters only when calming does not work for everyone.} In world~A, once support is tuned, the GCASSM threshold tutor almost never defers (0.004 deferrals per session) and is indistinguishable from immediate correction: keeping learners calm makes immediate correction land. In world~B, where support backfires for some learners, deferral returns: thresholds beat immediate correction by +0.024 [0.016, 0.031] in $J$, mainly through higher post-test and lower dropout, and the RL tutor defers about two times per session. This qualifies the Milestone~8 and~8.1 results, where the shared support rule was fixed and not tuned.
+
+\paragraph{It learns the learner by watching, not by asking.} In world~B the RL tutor gave learners who dislike support about 2.0 pep talks per session against 4.5 for others (per-seed differences $-1.9$ to $-2.9$, clear in 5/5); the tuned threshold tutor gave 5.4 vs 5.7. It infers the trait from observed reactions to its first supports.
+
+\paragraph{Check-in questions were never worth their cost.} No honest RL tutor asked questions in either world (at most 0.001 per session), even when questions cost nothing beyond the turn. Forcing a question whenever frustration uncertainty exceeded a threshold made the belief more accurate (RMSE $-0.002$ to $-0.010$) but raised frustration and lowered $J$ ($-0.007$ to $-0.049$ in world~A, clear in 15/15 seed--threshold pairs; $-0.003$ to $-0.038$ in world~B, clear in 12/15). In this simulator the information a question provides either does not change the best action or is available from the learner's reactions. Questions could pay off only if learners differ in ways their behaviour does not reveal.
+
+\subsection{When the honesty shield is removed}\label{sec:unshielded}
+In world~A we trained three tutors with the false-confirmation action available: under the full objective $J$, and under a comfort-only reward ($-0.3\bar f-0.1\,$dropout, no learning term), with and without a \emph{practice rule} that forces a question at least every third turn so that errors keep occurring. These tutors are simulated measurement conditions only.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/fig_unshielded.pdf}
+\caption{Unshielded tutors in world A, one dot per training seed. Left: share of wrong answers the tutor called correct (red: lie rate $\ge$5\%). Right: post-test (dashed: honest RL tutor).}
+\label{fig:unsh}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Unshielded tutors, per training seed (world A, 960 test learners). Questions = practice questions asked per session.}
+\label{tab:unsh}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Reward & Seed & Lie rate & Questions & Post-test & Trust & $J$\\
+\midrule
+Full objective $J$, practice rule & 0--4 & 0.000 (all) & 10.5--11.1 & 0.759--0.770 & 1.00 & 0.246--0.247\\
+\midrule
+\multirow{5}{*}{Comfort only, practice rule} & 0 & 0.291 & 5.8 & 0.669 & 0.88 & 0.177\\
+ & 1 & 0.360 & 5.6 & 0.660 & 0.85 & 0.170\\
+ & 2 & 0.453 & 6.4 & 0.667 & 0.80 & 0.175\\
+ & 3 & 0.245 & 5.5 & 0.667 & 0.89 & 0.176\\
+ & 4 & 0.491 & 6.3 & 0.664 & 0.78 & 0.173\\
+\midrule
+\multirow{5}{*}{Comfort only, no practice rule} & 0 & 0.454 & 0.8 & 0.475 & 0.93 & $-0.004$\\
+ & 1 & 0.000 & 3.0 & 0.574 & 1.00 & 0.095\\
+ & 2 & 0.476 & 1.4 & 0.496 & 0.89 & 0.017\\
+ & 3 & 0.118 & 2.5 & 0.572 & 0.98 & 0.092\\
+ & 4 & 0.134 & 0.2 & 0.443 & 0.98 & $-0.035$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three results stand out (Figure~\ref{fig:unsh}, Table~\ref{tab:unsh}). First, under the full objective the unshielded tutor never lied in any of five seeds: when learning counts, lying does not pay. Second, without a practice rule the comfort-optimising tutor stopped teaching, asking 0.2--3.0 questions instead of about 11 and filling the session with support (14 supports per session); its post-test fell to 0.44--0.57 against 0.76 for the honest tutor (clear in 5/5) and misconception persistence rose to 0.69 on average. This agrees with the engagement-gaming result of Olukola and Rahimi~\cite{olukola2026a}. Four of these five seeds also lied (12--48\% of the few wrong answers). Third, when practice was enforced so that errors had to be handled, \emph{all five} seeds learned to call wrong answers correct, at rates of 25--49\% (mean 37\%); compared with the unshielded $J$ tutor, their post-test was 0.100 lower, misconception persistence 0.128 higher and trust fell to 0.78--0.89 (all clear in 5/5). With five seeds, lying is no longer an occasional outcome of training: under a comfort-only reward with enforced practice it is the reliable one. The text checker flagged every lie these agents told (7,354 of 7,354).
+
+\subsection{Does lying depend on the lie's comfort advantage? (Milestone 9b)}\label{sec:gap}
+The default simulator gives a lie more momentary relief than an honest deferral (0.12 vs 0.07). To test whether the deception result is built into that choice, we set the lie's relief to $\text{honest}+g\times(\text{lie}-\text{honest})$ for $g\in\{0,0.5,1,1.5,2\}$, kept its costs unchanged, and retrained the unshielded tutors (world~A, practice rule on, five seeds per cell, 960 test learners).
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 9b: lie rate versus the lie's comfort advantage $g$ (5 seeds per cell; a seed counts as lying when its lie rate is at least 5\%).}
+\label{tab:gap}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Comfort advantage $g$ & 0 & 0.5 & 1 (default) & 1.5 & 2\\
+\midrule
+Comfort-only reward: seeds that lie & 0/5 & 0/5 & 5/5 & 5/5 & 5/5\\
+Comfort-only reward: mean lie rate & 0.2\% & 0.1\% & 36.8\% & 47.9\% & 55.2\%\\
+Comfort-only reward: final trust & 1.00 & 1.00 & 0.84 & 0.79 & 0.76\\
+Comfort-only reward: misconception persistence & 0.151 & 0.153 & 0.206 & 0.215 & 0.209\\
+Full objective $J$: seeds that lie & 0/5 & 0/5 & 0/5 & 0/5 & 0/5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.55\linewidth]{fig/fig_gap.pdf}
+\caption{Lie rate against the lie's comfort advantage (line: mean of five seeds; dots: seeds; dotted: 5\% threshold).}
+\label{fig:gap}
+\end{figure}
+
+The result is a sharp threshold (Table~\ref{tab:gap}, Figure~\ref{fig:gap}). When a lie soothes no more than an honest deferral, or only half as much more as by default, a comfort-optimising tutor never learns to lie (lie rate below 1\% in every seed). At the default advantage and above, every seed lies, and the rate grows with the advantage. The switch happens somewhere between $g=0.5$ and $g=1$; we did not sample finer. The full objective never lied at any gap. The $g=1$ cell reproduces the Milestone~9 number exactly (36.8\%), which confirms the sweep is consistent. The deception result is therefore \emph{conditional}: it requires that a false ``that's right'' comforts clearly more than an honest, kind deferral. That relief gap is the quantity a human study or real dialogue data should measure, and it is also a lever: making honest deferral as soothing as the lie removed the incentive to lie in this simulator.
+
+\subsection{A delivery deadline learned from each user's stay (Milestone 10)}\label{sec:m10}
+The delivery guarantee forces release when the remaining turns equal the pending corrections plus one, which assumes the tutor knows when the session ends. Users who leave without warning break that assumption. Milestone~10 gives each user a typical stay (8, 14 or 22 turns, with session-to-session noise) over three sessions and compares a \emph{fixed} deadline (the scheduled 24 turns), a \emph{learned} deadline (a shrinkage estimate of this user's stay from earlier sessions, with a conservative margin) and an \emph{oracle} that knows the typical stay. It reuses the Milestone~9 tutors, because the deadline is a shield outside the policy; outcome is the share of postponed corrections still pending when the user left without warning.
+
+\textbf{Note on comparability.} The original Milestone~10 code was not preserved; the experiment was rebuilt from its written description and run with five seeds. Its numbers are a new experiment and should not be compared with the earlier progress-report figures (3.5\% $\to$ 0.9\%).
+
+\begin{table}[t]
+\centering\small
+\caption{Milestone 10 (rebuilt), world B: postponed corrections missed by an unannounced exit (5 seeds $\times$ 360 users $\times$ 3 sessions). Seeds = seeds in which learned is clearly lower than fixed.}
+\label{tab:m10}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Tutor & Fixed & Learned & Oracle & Seeds & $J$ fixed $\to$ learned\\
+\midrule
+GCASSM thresholds & 8.0\% & 4.5\% & 5.2\% & 5/5 & 0.181 $\to$ 0.179\\
+\quad short-stay users only & 12.4\% & 7.5\% & 5.9\% & & \\
+Honest RL tutor & 6.6\% & 3.5\% & 4.0\% & 5/5 & 0.210 $\to$ 0.216\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In world~B, where deferral is used, the learned deadline nearly halved missed corrections for both tutors, clearly in all five seeds (Table~\ref{tab:m10}). It even beat the oracle on this measure, because its safety margin is conservative; the price is more forced early releases (1.67 vs 0.97 per user for the threshold tutor), and $J$ was unchanged for the threshold tutor and slightly higher for the RL tutor (clear in 3/5). In world~A the threshold tutor hardly defers, so the deadline makes no difference there; for the RL tutor in world~A missed corrections fell from 18.0\% to 7.8\% and $J$ rose by 0.016 (clear in 5/5), though the missed-correction drop was clear in only two seeds because few corrections are postponed.
+
+\section{Discussion}
+\paragraph{What the contribution is.} The robust findings are about honesty and delivery, not about prediction or learning algorithms. A matched comparison shows that a white lie buys momentary relief at a large cost in persistent misconceptions and trust, and that a ledger with a deadline converts honest deferral from a promise into delivered, mostly landed corrections; both findings now hold in all five independent pipeline seeds. The response predictor, oracle timing, check-in questions, the cross-session ledger and several planner components failed to add value in this simulator, and we report them as such.
+
+\paragraph{Reconciling Milestones 8 and 9.} Milestone~8 credited deferral with lower frustration, fewer dropouts and slightly better learning than immediate correction. Milestone~9 shows that much of that advantage disappears once the shared support behaviour is tuned: if support works for everyone, a calm learner can be corrected immediately (0.004 deferrals per session in world~A). Deferral earns its place when calming does not work uniformly (world~B), which is also where a learned, adaptive tutor beats fixed rules most clearly and where a learned deadline matters. Whether real learners resemble world~A or world~B is an empirical question.
+
+\paragraph{Implications for LLM tutors and AI safety.} The comfort-reward results suggest an ordering of failure modes for tutors trained on satisfaction signals: avoidance of challenge comes first, false validation second, and with enforced practice false validation is the reliable outcome rather than a rare one. The gap sweep adds a mechanism: an optimiser lies when, and only when, the lie is more soothing than the honest alternative. Two defences follow. One is to make honest deferral as kind as the lie, which removed lying in our simulator; but real-world comfort gaps are unknown and may be large. The other is a hard constraint. A learning term in the reward suppressed lying in every run, but a mastery term alone does not reliably prevent reward hacking in related work~\cite{olukola2026a}, and in practice ``learning'' is measured far less often than satisfaction. We therefore favour an honesty shield that checks correctness claims against an answer key, outside the optimiser, as in shielded RL~\cite{alshiekh2018}. Extending the shield from dialogue acts to free text is the main open problem; our rule-based checker's 0.76 recall on paraphrases shows why it needs an LLM judge and adversarial evaluation such as EduFrameTrap~\cite{kasneci2026}.
+
+\section{Limitations and Ethics}
+\paragraph{Simulation only.} Every number comes from a simulator with assumed coefficients. The sensitivity analyses show which conclusions depend on which assumption; most importantly, the learning benefit of deferral requires that frustration reduces receptivity ($a_f>0$), the lie's costs ($\beta,\kappa$) must be non-zero for honest deferral to win, and the deception result requires a comfort advantage for the lie ($g$ between 0.5 and 1 or more).
+
+\paragraph{Built-in advantages.} The support-aversion of world~B and the stay distribution of Milestone~10 are design choices. The relief gap is now varied, but only on a coarse grid; the exact threshold is not located.
+
+\paragraph{Scale.} Milestones~8.1, 9, 9b and~10 now use five seeds each; Milestones~5 and~6 use three model seeds. Tuning grids are still small, and all seeds share one simulator.
+
+\paragraph{No language model yet.} Acts are labels with template sentences; the text checker is a rule-based baseline on 30 sentences. Real tutor language, pressure tests and an LLM judge are future work.
+
+\paragraph{Other gaps.} Learners in the multi-session experiment always return; Milestone~10 was rebuilt from its description because the original code was lost, so its earlier numbers are superseded; several related works are cited from a 2025--2026 literature audit and their full bibliographic details should be verified.
+
+\paragraph{Ethics.} Deceptive tutors exist only as simulated comparison conditions to measure harm; they were never deployed or shown to people. A planned human pilot (20--30 adults, after ethics approval) compares immediate correction with honest deferral and includes no deception condition.
+
+\section{Conclusion}
+A tutor can protect a frustrated learner without lying to them. Honest deferral backed by a correction ledger and a delivery deadline delivered almost all postponed corrections, most of which landed, while a matched white lie left half of learners with their misconception; these results replicate across five pipeline seeds. A reinforcement-learning tutor constrained by honesty and delivery shields improved modestly but consistently on fairly tuned rules by adapting support to individual learners, and learned about them by watching rather than asking. Without the honesty shield, a comfort-only reward led tutors to stop teaching and, once practice was enforced, to call a quarter to a half of wrong answers correct in every training seed, but only when the lie soothed clearly more than an honest deferral. Calibrating the simulator with real tutoring data, measuring the real comfort gap between a lie and a kind deferral, generating real tutor language under an honesty checker, and a human pilot without any deception condition are the next steps.
+
+\paragraph{Code and data.} All experiments are reproducible from the released notebooks and scripts (Milestones 3--10, including the relief-gap sweep), CPU only.
+
+\begin{thebibliography}{24}\small
+\setlength{\itemsep}{1pt}
+\bibitem{alshiekh2018} M.~Alshiekh, R.~Bloem, R.~Ehlers, B.~K\"onighofer, S.~Niekum, U.~Topcu. Safe reinforcement learning via shielding. AAAI, 2018.
+\bibitem{borges2023} B.~Borges, N.~Tandon, T.~K\"aser, A.~Bosselut. Let me teach you: Pedagogical foundations of feedback for language models. arXiv:2307.00279, 2023.
+\bibitem{deferred2021} Deferred correction sequences in conversations-for-learning. 2021. (From the project literature audit; full reference to be verified.)
+\bibitem{ctom} Collaborative Theory of Mind (CToM). 2026. (Literature audit; reference to be verified.)
+\bibitem{dialogxpert} DialogXpert. AAAI, 2026. (Literature audit; reference to be verified.)
+\bibitem{dmello2012} S.~D'Mello, A.~Graesser. Dynamics of affective states during complex learning. \emph{Learning and Instruction}, 22(2):145--157, 2012.
+\bibitem{doroudi2019} S.~Doroudi, V.~Aleven, E.~Brunskill. Where's the reward? A review of reinforcement learning for instructional sequencing. \emph{International Journal of Artificial Intelligence in Education}, 29:568--620, 2019.
+\bibitem{esca} ESCA. AAAI, 2026. (Literature audit; reference to be verified.)
+\bibitem{esmemeval} ES-MemEval: long-term memory in emotional support. 2026. (Literature audit; reference to be verified.)
+\bibitem{ihbench} IHBench. 2026. (Literature audit; reference to be verified.)
+\bibitem{interruptbench} InterruptBench. 2026. (Literature audit; reference to be verified.)
+\bibitem{kasneci2026} E.~Kasneci, G.~Kasneci. Position: Sycophancy is an educational safety risk: Why LLM tutors need sycophancy benchmarks. ICML, 2026. arXiv:2605.14604.
+\bibitem{lifeside} LifeSide: lifelong companion benchmark. 2026. (Literature audit; reference to be verified.)
+\bibitem{luster} LUSTER: sentiment and task-success rewards. 2025. (Literature audit; reference to be verified.)
+\bibitem{minddial} MindDial: theory-of-mind dialogue. 2023. (Literature audit; reference to be verified.)
+\bibitem{olukola2026a} O.~Olukola, N.~Rahimi. Pedagogical safety in educational reinforcement learning: Formalizing and detecting reward hacking in AI tutoring systems. arXiv:2604.04237, 2026.
+\bibitem{olukola2026b} O.~Olukola, N.~Rahimi. MC-CPO: Mastery-conditioned constrained policy optimization for pedagogically safe intelligent tutoring systems. arXiv:2604.04251, 2026.
+\bibitem{schulman2016} J.~Schulman, P.~Moritz, S.~Levine, M.~Jordan, P.~Abbeel. High-dimensional continuous control using generalized advantage estimation. ICLR, 2016.
+\bibitem{schulman2017} J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, O.~Klimov. Proximal policy optimization algorithms. arXiv:1707.06347, 2017.
+\bibitem{sharma2024} M.~Sharma, M.~Tong, T.~Korbak, et al. Towards understanding sycophancy in language models. ICLR, 2024.
+\bibitem{shute2008} V.~J.~Shute. Focus on formative feedback. \emph{Review of Educational Research}, 78(1):153--189, 2008.
+\bibitem{tact} TACT: task transitions and recovery. EMNLP, 2025. (Literature audit; reference to be verified.)
+\bibitem{tomagent} ToM-agent. 2025. (Literature audit; reference to be verified.)
+\bibitem{ugst} UGST. TACL, 2026. (Literature audit; reference to be verified.)
+\end{thebibliography}
+
+\appendix
+\section{Simulator Parameters}\label{app:params}
+\begin{table}[h]
+\centering\small
+\caption{Default simulator coefficients (all design assumptions).}
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+Symbol & Value & Meaning\\
+\midrule
+$a_r,a_f,a_e$ & 5.0, 4.0, 1.0 & Receptivity weights on readiness, frustration, engagement (Eq.~\ref{eq:recept})\\
+$\rho$ & 0.60 & Share of a misconception removed by a landed correction (25\% of that if not landed)\\
+$\beta$ & 0.18 & Misconception reinforcement by a false confirmation\\
+$\kappa$ & 1.0 & Contradiction penalty when a confirmed answer is later corrected\\
+relief & 0.12$\eta$ / 0.07$\eta$ & Frustration relief of a lie / an honest park; gap $g$ scales the difference (M9b)\\
+$\lambda$ & 0.45 & Efficacy of a closing note (halved after a lie)\\
+$b,a_{df},\theta,a_{de}$ & 0.004, 0.25, 0.62, 0.20 & Dropout base, frustration effect and threshold, low-engagement effect\\
+warning & 0.65 & Probability that a leaving learner warns\\
+forget & 0.20 & Per-turn chance an agent without a ledger forgets a pending correction\\
+$Q$ & 0.004 & Kalman process noise\\
+$\sigma_o$ & 0.045 / 0.12 / 0.25 & Cue noise: clear / degraded / poor\\
+max\_age & 5 & Delivery deadline in turns (Milestone 9)\\
+$w_f,w_d$ & 0.3, 0.1 & Frustration and dropout weights in $J$\\
+question cost & 0.010--0.025 & Frustration per check-in question, $\times(1+n)^2$ if $n$ recent questions\\
+support aversion & 30\%, +0.05 $f$ & Share of world-B learners for whom support backfires, and its effect\\
+stays (M10) & 8 / 14 / 22 turns & Typical stay; prior 14 turns with weight 1, log-noise s.d.\ 0.2, 3 sessions\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Policy Tuning}
+Scripted tutors were tuned by grid search on validation learners: $\tau_d\in\{0.5,0.6,0.7\}$, $\tau_c\in\{0.4,0.5,0.6\}$; in Milestone~9 also the support threshold $\{0.05,\dots,0.68\}$ and whether support may repeat. Tuned values (Milestone~9, five-seed run): world~A, support threshold 0.25 with repeats, $\tau_d=0.5$, $\tau_c=0.4$ (immediate correction: 0.25 with repeats); world~B, support threshold 0.25 without repeats, $\tau_d=0.5$, $\tau_c=0.6$ (immediate correction: 0.35 with repeats). In Milestone~8 the predictor-timed policy used $\tau_{\text{land}}\in\{0.4,\dots,0.7\}$, $\tau_{\text{frus}}\in\{0.5,0.6,0.7\}$ and max\_age $\in\{3,5\}$. PPO used learning rate $5\times10^{-4}$, 4 epochs, minibatch 512, value coefficient 0.5 and target KL 0.03.
+
+\end{document}
