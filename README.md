@@ -18,6 +18,7 @@ The simulator's coefficients are design assumptions, not measured human data.
 | `scripts/m11_calibration/` | Eedi real-tutoring-data statistics, labelling and simulator probe used to calibrate the learner model, plus figure scripts. |
 | `scripts/m11_llm_tutor/` | LLM tutor and LLM honesty judge (backends: OpenAI-compatible, Hugging Face, llama.cpp, mock). Needs the M8.1 script alongside (a copy is included). |
 | `results/` | Run outputs (zipped CSVs/figures) and reports for each milestone. Start with `results/RESULTS_SUMMARY.md`. |
+| `website/` | Animated showcase site (`index.html`, one self-contained page; open it in a browser or serve it with GitHub Pages). `website/source/` has the scripts that replay M8.1 seed 0 to make its per-turn traces. |
 | `docs/` | Paper draft, thesis progress reports and journey summary. `docs/drafts_2026-12/` holds the v2 documents with 5-seed numbers and the paper's LaTeX source. |
 
 ## Milestones
